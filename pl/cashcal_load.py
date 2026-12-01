@@ -24,6 +24,6 @@ def load_all():
             seen.add(k)
             amt = int(r["お預り金額"] or 0) - int(r["お支払金額"] or 0)
             out.append(dict(acct="PayPay", date=d, raw=r["摘要"].strip(), amt=amt, bal=int(r["残高"] or 0),
-                            memo=r["メモ"].strip(), t=r["操作時刻(時)"]+r["操作時刻(分)"]+r["操作時刻(秒)"]))
+                            memo=r["メモ"].strip(), t="%02d%02d%02d%s" % (int(r["操作時刻(時)"]), int(r["操作時刻(分)"]), int(r["操作時刻(秒)"]), r["取引順番号"])))
     out.sort(key=lambda x: (x["acct"], x["date"], x.get("t", "")))
     return out

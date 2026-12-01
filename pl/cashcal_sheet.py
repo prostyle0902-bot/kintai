@@ -7,9 +7,11 @@
   予定一覧     … 入出金の予定1行ずつ。ここを直せば全部のタブに反映される
   設定         … 11/30 の残高、注意ライン、スポット入金の見込み
 
-★初回だけ全部作る。2回目以降（カレンダータブがある）は 予定一覧 と 設定の残高 だけ書き直す。
-  利用者が足した行・直した行は消えるので、手で直したいときは「メモ」列に書いてもらうか、
-  設定の値で調整する。
+  手入力       … 利用者が足す予定。ここは書き換えない。計算には予定一覧と両方入る
+
+★初回はタブと書式を作る。毎回、値と数式を書き直す（何度やってもよい）。
+  残すもの … 設定の注意ライン、スポット入金の見込み（利用者が変えていたら）、
+             カレンダーで選んでいる口座・月・表示する金額、手入力タブ。
 """
 import datetime as dt
 
@@ -88,7 +90,8 @@ def _cf(sid, rngs, formula, bg=None, fg=None, bold=None):
 
 
 TABS = [("カレンダー", 100), ("月別まとめ", 200), ("日別残高", 300), ("予定一覧", 400),
-        ("設定", 500)]
+        ("手入力", 450), ("設定", 500)]
+MANUAL_END = 500
 NUM = '#,##0;-#,##0;""'
 NUM0 = "#,##0"
 BLUE = "#0000FF"
@@ -108,9 +111,10 @@ def _plan_rows(rows):
     return out
 
 
-def _setting_values(op):
+def _setting_values(op, keep=None):
     import cashcal
     n = len(cashcal.ACCTS)
+    keep = keep or {}
     warn = {"3351509": 2000000, "PayPay": 300000}
     v = [["資金繰りカレンダーの設定", "", "", "", ""],
          ["青い字の数字は変えてかまいません。変えるとカレンダー・月別まとめ・日別残高がすべて計算し直されます。",
@@ -119,10 +123,12 @@ def _setting_values(op):
     for a, name in cashcal.ACCTS:
         bal, d = op[a]
         label = f"千葉銀行 小見川支店 {a}" if a != "PayPay" else "PayPay銀行"
-        v.append([label, name, bal, d.replace("-", "/"), warn.get(a, 100000)])
-    v.append(["全社（口座の合計）", "全社", f"=SUM(C4:C{3 + n})", "", 5000000])
+        v.append([label, name, bal, d.replace("-", "/"), keep.get(name, warn.get(a, 100000))])
+    v.append(["全社（口座の合計）", "全社", f"=SUM(C4:C{3 + n})", "", keep.get("全社", 5000000)])
     v += [["", "", "", "", ""]] * 3
-    v.append(["スポット入金の見込み（本体・月あたり）", "", "", "", ""])
+    v.append(["スポット入金の見込み（本体・月あたり）", "", keep.get("spot"), keep.get("spot_auto"),
+              "← 右は過去12か月の平均（自動）"])
+    v.append(["銀行明細の実績はこの日まで", "", keep.get("actual_end"), "", ""])
     return v
 
 
@@ -139,7 +145,9 @@ def _explain():
         ["6. 土日祝・年末年始（12/31〜1/3）に当たる日は翌営業日にずらした。"],
         ["7. 口座どうしの移動は、店の口座に残った分を20日と月末に本体へ、PayPay銀行の支払いに足りない分を支払い日に本体から移す想定。"],
         ["   種類「口座間移動」の行は全社の合計に入らない（口座別で見るときだけ使う）。"],
-        ["8. 予定を直したいときは予定一覧の金額を書き換える。新しい予定は一番下に足せばよい（日付・口座・入金か出金・種類）。"],
+        ["8. 銀行明細がそろった月は「実績」（明細の行そのまま）、その先は「予定」。新しい明細が届くたびに作り直す。"],
+        ["9. 予定一覧は作り直すたびに書き換わる。足したい予定・直したい差額は「手入力」タブに書く（作り直しても消えない）。"],
+        ["   例：臨時の入金があるなら入金に、予定より多く払うなら出金に差額を書く。口座は呼び名（本体・横丁など）で書く。"],
     ]
 
 
@@ -152,9 +160,45 @@ def push(sid, rows, op):
     titles = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta["sheets"]}
     plan = _plan_rows(rows)
     n_acct = len(cashcal.ACCTS)
-    if "カレンダー" in titles:
-        _refresh(ss, sid, titles, plan, op)
-        return
+    created = "カレンダー" not in titles
+    manual_new = created or "手入力" not in titles
+    keep = {} if created else _read_keep(ss, sid)
+    if not created:
+        if manual_new:
+            ss.batchUpdate(spreadsheetId=sid, body={"requests": [{"addSheet": {"properties": {
+                "sheetId": 450, "title": "手入力", "index": 4,
+                "gridProperties": {"rowCount": MANUAL_END + 10, "columnCount": 10}}}}]}).execute()
+        for rg in (f"予定一覧!A2:H{DATA_END}", "日別残高!A1:N400", "月別まとめ!A1:K40", "設定!A1:E80"):
+            ss.values().clear(spreadsheetId=sid, range=rg).execute()
+    if created:
+        _create_tabs(ss, sid, meta)
+    _write(ss, sid, rows, op, keep, plan, n_acct, created, manual_new)
+
+
+def _read_keep(ss, sid):
+    """作り直しても残す値（利用者が変えられる欄）。"""
+    def num(v):
+        v = str(v).replace(",", "").replace("¥", "").strip()
+        try:
+            return int(float(v))
+        except ValueError:
+            return None
+    got = ss.values().batchGet(spreadsheetId=sid, ranges=["設定!A1:E20", "カレンダー!C3:C4",
+                                                          "カレンダー!C35"]).execute()["valueRanges"]
+    st = got[0].get("values", [])
+    keep = {}
+    for r in st[3:13]:
+        if len(r) >= 5 and num(r[4]) is not None:
+            keep[r[1]] = num(r[4])
+    sp = st[16] if len(st) > 16 else []
+    user = num(sp[2]) if len(sp) > 2 else None
+    auto = num(sp[3]) if len(sp) > 3 else None
+    if user is not None and auto is not None and user != auto:
+        keep["spot_user"] = user           # 利用者が変えた値は残す
+    return keep
+
+
+def _create_tabs(ss, sid, meta):
     first_sid = meta["sheets"][0]["properties"]["sheetId"]
     reqs = [{"updateSpreadsheetProperties": {
         "properties": {"locale": "ja_JP", "timeZone": "Asia/Tokyo",
@@ -168,19 +212,30 @@ def push(sid, rows, op):
     reqs.append({"deleteSheet": {"sheetId": first_sid}})
     ss.batchUpdate(spreadsheetId=sid, body={"requests": reqs}).execute()
 
+
+def _write(ss, sid, rows, op, keep, plan, n_acct, created, manual_new):
+    import cashcal
+
     names = [n for _, n in cashcal.ACCTS]
     days = []
     d = cashcal.START
     while d <= cashcal.END:
         days.append(d); d += dt.timedelta(days=1)
-    months = cashcal.FORECAST_MONTHS
+    months = cashcal.ALL_MONTHS
     mlabels = [f"{m[:4]}年{int(m[5:])}月" for m in months]
     data = []
 
     # ---- 設定
-    sv = _setting_values(op)
+    auto = cashcal.spot_average(cashcal.load())
+    m0 = cashcal.M0
+    if cashcal.ACTUAL_MONTHS:
+        y, m = int(m0[:4]), int(m0[5:])
+        actual_end = f"=EOMONTH(DATE({y},{m},1),0)"
+    else:
+        actual_end = "=DATE(2026,11,30)"
+    keep = dict(keep, spot=keep.get("spot_user", auto), spot_auto=auto, actual_end=actual_end)
+    sv = _setting_values(op, keep)
     data.append({"range": "設定!A1", "values": sv})
-    data.append({"range": "設定!C17", "values": [[cashcal.spot_average(cashcal.load())]]})
     data.append({"range": "設定!A20", "values": [["月の一覧（カレンダーの選択肢）", "", "月の初日"]] + [
         [lab, "", f"=DATE({m[:4]},{int(m[5:])},1)"] for lab, m in zip(mlabels, months)]})
     data.append({"range": "設定!A32", "values": _explain()})
@@ -194,6 +249,18 @@ def push(sid, rows, op):
     end = DATA_END
     A, B, D, E, F = (f"{L}$A$2:$A${end}", f"{L}$B$2:$B${end}", f"{L}$D$2:$D${end}",
                      f"{L}$E$2:$E${end}", f"{L}$F$2:$F${end}")
+    MA, MB, MD, ME, MF = (f"手入力!$A$2:$A${MANUAL_END}", f"手入力!$B$2:$B${MANUAL_END}",
+                          f"手入力!$D$2:$D${MANUAL_END}", f"手入力!$E$2:$E${MANUAL_END}",
+                          f"手入力!$F$2:$F${MANUAL_END}")
+
+    def all_(col, x):          # 全社（口座間移動を除く）
+        a, m = (D, MD) if col == "in" else (E, ME)
+        return f'SUMIFS({a},{A},{x},{F},"<>口座間移動")+SUMIFS({m},{MA},{x},{MF},"<>口座間移動")'
+
+    def acc(col, x, who):      # 口座別
+        a, m = (D, MD) if col == "in" else (E, ME)
+        return f"SUMIFS({a},{A},{x},{B},{who})+SUMIFS({m},{MA},{x},{MB},{who})"
+
     head = ["日付", "曜日", "全社の入金", "全社の出金", "全社"] + names
     warn_row = ["注意ライン", "", "", "", "=設定!$E$13"] + [
         f"=INDEX(設定!$E$4:$E$12,MATCH({chr(70 + i)}$1,設定!$B$4:$B$12,0))" for i in range(n_acct)]
@@ -203,12 +270,11 @@ def push(sid, rows, op):
     for k, d in enumerate(days):
         r = 4 + k
         row = [_serial(d), f'=TEXT(A{r},"ddd")',
-               f'=SUMIFS({D},{A},$A{r},{F},"<>口座間移動")',
-               f'=SUMIFS({E},{A},$A{r},{F},"<>口座間移動")',
+               f"={all_('in', f'$A{r}')}", f"={all_('out', f'$A{r}')}",
                f"=E{r - 1}+C{r}-D{r}"]
         for i in range(n_acct):
             c = chr(70 + i)
-            row.append(f"={c}{r - 1}+SUMIFS({D},{A},$A{r},{B},{c}$1)-SUMIFS({E},{A},$A{r},{B},{c}$1)")
+            row.append(f"={c}{r - 1}+{acc('in', f'$A{r}', f'{c}$1')}-({acc('out', f'$A{r}', f'{c}$1')})")
         body.append(row)
     last_day_row = 3 + len(days)
     data.append({"range": "日別残高!A1", "values": body})
@@ -217,7 +283,7 @@ def push(sid, rows, op):
     DA = f"日別残高!$A$4:$A${last_day_row}"
     ms = [["月別まとめ（全社。口座間の移動は数えない）"], [],
           ["月", "月の初日", "月初の残高", "入金", "出金", "差し引き", "月末の残高",
-           "月中で一番少ない残高", "その日"]]
+           "月中で一番少ない残高", "その日", "実績/予定"]]
     for k, lab in enumerate(mlabels):
         r = 4 + k
         ms.append([lab, f"=設定!C{21 + k}",
@@ -226,7 +292,8 @@ def push(sid, rows, op):
                    f'=SUMIFS(日別残高!$D$4:$D${last_day_row},{DA},">="&B{r},{DA},"<="&EOMONTH(B{r},0))',
                    f"=D{r}-E{r}", f"=C{r}+F{r}",
                    f'=MINIFS(日別残高!$E$4:$E${last_day_row},{DA},">="&B{r},{DA},"<="&EOMONTH(B{r},0))',
-                   f'=INDEX(FILTER({DA},{DA}>=B{r},{DA}<=EOMONTH(B{r},0),日別残高!$E$4:$E${last_day_row}=H{r}),1)'])
+                   f'=INDEX(FILTER({DA},{DA}>=B{r},{DA}<=EOMONTH(B{r},0),日別残高!$E$4:$E${last_day_row}=H{r}),1)',
+                   f'=IF(EOMONTH(B{r},0)<=設定!$C$18,"実績","予定")'])
     tot = 4 + len(months)
     ms.append(["合計", "", "", f"=SUM(D4:D{tot - 1})", f"=SUM(E4:E{tot - 1})",
                f"=SUM(F4:F{tot - 1})", "", f"=MIN(H4:H{tot - 1})", ""])
@@ -246,8 +313,10 @@ def push(sid, rows, op):
     # ---- カレンダー
     view, mon = "$C$3", "$C$4"
     cal = [["資金繰りカレンダー"], [],
-           ["", "表示する口座", "全社", "", "", "", "", "", "月の初日", f"=INDEX(設定!$C$21:$C$29,MATCH({mon},設定!$A$21:$A$29,0))"],
-           ["", "月", mlabels[0], "", "", "", "", "", "カレンダーの最初の日", "=J3-WEEKDAY(J3,1)+1"],
+           ["", "表示する口座", "全社" if created else None, "", "", "", "", "", "月の初日", f"=INDEX(設定!$C$21:$C$29,MATCH({mon},設定!$A$21:$A$29,0))"],
+           ["", "月", mlabels[0] if created else None,
+            f'=IF(EOMONTH(J3,0)<=設定!$C$18,"実績（銀行明細）","予定（見込み）")', "", "", "", "",
+            "カレンダーの最初の日", "=J3-WEEKDAY(J3,1)+1"],
            ["", "月初の残高", f"=IFERROR(INDEX(日別残高!$E$3:$N${last_day_row},MATCH(J3-1,日別残高!$A$3:$A${last_day_row},0),MATCH({view},日別残高!$E$1:$N$1,0)),\"\")",
             "この月の入金", "=SUM(B11:H11,B15:H15,B19:H19,B23:H23,B27:H27,B31:H31)",
             "この月の出金", "=SUM(B12:H12,B16:H16,B20:H20,B24:H24,B28:H28,B32:H32)", "",
@@ -264,24 +333,25 @@ def push(sid, rows, op):
             col = chr(66 + c)
             drow.append(f"=$J$4+{7 * w + c}")
             inm = f"MONTH({col}{r})=MONTH($J$3)"
-            irow.append(f'=IF({inm},IF({view}="全社",SUMIFS({D},{A},{col}{r},{F},"<>口座間移動"),SUMIFS({D},{A},{col}{r},{B},{view})),"")')
-            orow.append(f'=IF({inm},IF({view}="全社",SUMIFS({E},{A},{col}{r},{F},"<>口座間移動"),SUMIFS({E},{A},{col}{r},{B},{view})),"")')
+            x = f"{col}{r}"
+            irow.append(f'=IF({inm},IF({view}="全社",{all_("in", x)},{acc("in", x, view)}),"")')
+            orow.append(f'=IF({inm},IF({view}="全社",{all_("out", x)},{acc("out", x, view)}),"")')
             brow.append(f"=IF({inm},INDEX(日別残高!$E$3:$N${last_day_row},MATCH({col}{r},日別残高!$A$3:$A${last_day_row},0),MATCH({view},日別残高!$E$1:$N$1,0)),\"\")")
         cal += [drow, irow, orow, brow]
     cal.append([])
-    cal.append(["", "この月の予定（金額がこれ以上のもの）", 100000])
+    cal.append(["", "この月の予定（金額がこれ以上のもの）", 100000 if created else None])
     cal.append(["", "日付", "口座", "内容", "入金", "出金", "種類"])
-    cal.append(["", f'=IFERROR(SORT(FILTER({{{L}A2:A{end},{L}B2:B{end},{L}C2:C{end},{L}D2:D{end},{L}E2:E{end},{L}F2:F{end}}},'
-                f'{L}A2:A{end}>=$J$3,{L}A2:A{end}<=EOMONTH($J$3,0),'
-                f'({L}D2:D{end}>=$C$35)+({L}E2:E{end}>=$C$35),'
-                f'IF({view}="全社",{L}F2:F{end}<>"口座間移動",{L}B2:B{end}={view})),1,TRUE),"この月の予定はありません")'])
+    stack = f"{{{L}A2:F{end};手入力!A2:F{MANUAL_END}}}"
+    cal.append(["", f'=LET(d,{stack},IFERROR(SORT(FILTER(d,INDEX(d,,1)>=$J$3,INDEX(d,,1)<=EOMONTH($J$3,0),'
+                f'(INDEX(d,,4)>=$C$35)+(INDEX(d,,5)>=$C$35),'
+                f'IF({view}="全社",INDEX(d,,6)<>"口座間移動",INDEX(d,,2)={view})),1,TRUE),"この月の予定はありません"))'])
     data.append({"range": "カレンダー!A1", "values": cal})
 
-    svc.spreadsheets().values().batchUpdate(spreadsheetId=sid, body={
+    ss.values().batchUpdate(spreadsheetId=sid, body={
         "valueInputOption": "USER_ENTERED", "data": data}).execute()
 
     # ---- 書式
-    C, M, DB, P, S = (t[1] for t in TABS)
+    C, M, DB, P, MN, S = (t[1] for t in TABS)
     nplan = len(plan)
     R = []
     # 設定
@@ -393,6 +463,14 @@ def push(sid, rows, op):
           _cf(C, bal_r, '=AND(B13<>"",B13<$J$5)', bg="#FCE4D6"),
           _cf(C, bal_r, '=AND(B13<>"",B13<0)', bg="#F4CCCC", fg="#C00000", bold=True),
           _cf(C, [_rng(C, 5, 6, 4, 5)], "=E6<$J$5", bg="#FCE4D6", fg="#C00000", bold=True)]
+    R_always = [
+        _fmt(S, 16, 17, 3, 4, num=NUM0, fg="#808080"), _fmt(S, 16, 17, 4, 5, fg="#808080"),
+        _fmt(S, 17, 18, 0, 1, bold=True), _fmt(S, 17, 18, 2, 3, num="yyyy/mm/dd"),
+        _fmt(M, 2, 3, 9, 10, bold=True, bg=HEAD, fg="#FFFFFF", align="CENTER"),
+        _fmt(M, 3, 3 + nm, 9, 10, align="CENTER"),
+        _fmt(C, 3, 4, 3, 6, bold=True, fg="#7F6000"),
+        _fmt(P, 1, end, 0, 1, num="yyyy/mm/dd(ddd)"), _fmt(P, 1, end, 3, 5, num=NUM)]
+    R += R_always
     R.append({"setDataValidation": {"range": _rng(C, 2, 3, 2, 3), "rule": {
         "condition": {"type": "ONE_OF_LIST",
                       "values": [{"userEnteredValue": v} for v in ["全社"] + names]},
@@ -403,14 +481,33 @@ def push(sid, rows, op):
         "strict": True, "showCustomUi": True}}})
     R.append({"updateSheetProperties": {"properties": {"sheetId": C, "gridProperties": {
         "hideGridlines": True}}, "fields": "gridProperties.hideGridlines"}})
+    if not created:
+        R = R_always
+    if manual_new:
+        R += _manual_formats(MN)
     ss.batchUpdate(spreadsheetId=sid, body={"requests": R}).execute()
-    print(f"予定一覧 {nplan}行 / 日別残高 {len(days)}日 を書き込みました")
+    print(f"予定一覧 {nplan}行（実績 {cashcal.ACTUAL_MONTHS or 'なし'}）を書き込みました")
 
 
-def _refresh(ss, sid, titles, plan, op):
-    """2回目以降：予定一覧と設定の残高だけ書き直す。"""
-    ss.values().clear(spreadsheetId=sid, range=f"予定一覧!A2:H{DATA_END}").execute()
-    ss.values().batchUpdate(spreadsheetId=sid, body={"valueInputOption": "USER_ENTERED", "data": [
-        {"range": "予定一覧!A2", "values": plan},
-        {"range": "設定!C4", "values": [[r[2], r[3]] for r in _setting_values(op)[3:12]]}]}).execute()
-    print(f"予定一覧 {len(plan)}行 を書き直しました")
+def _manual_formats(MN):
+    names_note = ("利用者が足す予定。作り直しても消えない。日付・口座（本体・PayPay銀行・横丁など呼び名）・"
+                  "内容・入金か出金・種類を書く。予定一覧の金額を直したいときは、ここに差額を書く。"
+                  "種類を「口座間移動」にすると全社の合計には入らない。")
+    return [
+        {"updateCells": {"rows": [{"values": [{"userEnteredValue": {"stringValue": v}} for v in
+                                              ["日付", "口座", "内容", "入金", "出金", "種類", "メモ"]]}],
+                         "fields": "userEnteredValue", "start": {"sheetId": MN, "rowIndex": 0, "columnIndex": 0}}},
+        {"updateCells": {"rows": [{"values": [{"note": names_note}]}], "fields": "note",
+                         "start": {"sheetId": MN, "rowIndex": 0, "columnIndex": 0}}},
+        _fmt(MN, 0, 1, 0, 7, bold=True, bg=HEAD, fg="#FFFFFF"),
+        _fmt(MN, 1, MANUAL_END, 0, 1, num="yyyy/mm/dd(ddd)"),
+        _fmt(MN, 1, MANUAL_END, 3, 5, num=NUM0, fg=BLUE),
+        _width(MN, 0, 1, 120), _width(MN, 1, 2, 100), _width(MN, 2, 3, 300),
+        _width(MN, 3, 5, 100), _width(MN, 5, 6, 120), _width(MN, 6, 7, 300),
+        {"updateSheetProperties": {"properties": {"sheetId": MN, "gridProperties": {"frozenRowCount": 1}},
+                                   "fields": "gridProperties.frozenRowCount"}},
+        {"setDataValidation": {"range": _rng(MN, 1, MANUAL_END, 1, 2), "rule": {
+            "condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": v} for v in
+                ["本体", "PayPay銀行", "横丁", "焼きたて屋", "十三里屋", "タコハイ", "もも焼き",
+                 "りゅうちゃん", "ハナ"]]}, "strict": True, "showCustomUi": True}}},
+    ]
