@@ -255,8 +255,9 @@ def rows(wb=None):
     #   推測で埋めることになる。実際に明細のある月だけに限る（2026-08-21）。
     #   ＣＬＣリースの引落は9月〜7月の11回しか確認できていない。8月の店舗口座CSVが
     #   届いたら自動的に8月も出るようになる。
-    for (tab, plrow), (inc, raw, memo, acct) in sorted(FLAT.items()):
-        ex, _ = _ex(inc, 10)
+    for (tab, plrow), (inc, raw, memo, acct, *fixed) in sorted(FLAT.items()):
+        # ★5つ目に税抜を書くと÷1.1せずにその額を使う（2026-12-01。自動車割賦は利息部分が非課税で÷1.1が合わない）
+        ex = fixed[0] if fixed else _ex(inc, 10)[0]
         for m in _months_with_data(acct):
             yield (tab, plrow, m, ex, "銀行明細/21期/（店舗口座・毎月の口座振替）",
                    f"{raw}。月額{inc:,}（税込10%）→ 税抜{ex:,}。{memo}。"
@@ -317,7 +318,7 @@ def hold_rows():
                 yield ("・".join(rest), tab, plrow,
                        f"{name}。この月は引落が見つからず請求書も無いので空欄のまま。"
                        f"引落日が明細の期間外か、翌月にまとめて落ちている可能性")
-    for (tab, plrow), (inc, raw, memo, acct) in sorted(FLAT.items()):
+    for (tab, plrow), (inc, raw, memo, acct, *_fixed) in sorted(FLAT.items()):
         got = _months_with_data(acct)
         miss = [m for m in MONTHS if m not in got]
         yield ("通年", tab, plrow,

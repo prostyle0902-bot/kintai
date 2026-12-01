@@ -35,6 +35,7 @@ fill2.py / build22.py が作る .xlsx を openpyxl で読んで、そのまま�
 ・丸ごと差し替えなので、Drive側で手入力した内容は消える（push.py と同じ）
 ・1回のリクエストが大きくなりすぎないよう、書式は塊にまとめて送っている
 """
+import json
 import os
 import sys
 
@@ -252,16 +253,27 @@ def _note_requests(ws, sheet_id):
     """
     req = [{"repeatCell": {"range": {"sheetId": sheet_id},
                            "cell": {"note": ""}, "fields": "note"}}]
+    # ★2026-12-01 Drive側で人（や別スレッド）が付けたメモを消さないための控え（notes_keep22.json）。
+    #   {tab, label（A列の行名）, col（列）, note}。行は名前で探すので、行が増えてもずれない。
+    keep = {}
+    kp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notes_keep22.json")
+    if os.path.exists(kp) and ws.title in {k["tab"] for k in json.load(open(kp, encoding="utf-8"))}:
+        rows = {ws.cell(r, 1).value: r for r in range(1, ws.max_row + 1)}
+        from openpyxl.utils import column_index_from_string
+        for k in json.load(open(kp, encoding="utf-8")):
+            if k["tab"] == ws.title and k["label"] in rows:
+                keep[(rows[k["label"]], column_index_from_string(k["col"]))] = k["note"]
     for row in ws.iter_rows(min_row=1, max_row=ws.max_row,
                             min_col=1, max_col=ws.max_column):
         for c in row:
-            if c.comment is None:
+            text = keep.pop((c.row, c.column), None) or (c.comment.text if c.comment else None)
+            if text is None:
                 continue
             req.append({"repeatCell": {
                 "range": {"sheetId": sheet_id,
                           "startRowIndex": c.row - 1, "endRowIndex": c.row,
                           "startColumnIndex": c.column - 1, "endColumnIndex": c.column},
-                "cell": {"note": c.comment.text}, "fields": "note"}})
+                "cell": {"note": text}, "fields": "note"}})
     return req
 
 
