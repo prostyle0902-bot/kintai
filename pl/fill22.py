@@ -330,14 +330,19 @@ def post_sbpay(bk):
         bk.add(tab, plrow, m, ex, "SBペイメント", src, f"{vendor}。{note}")
     for m, tab, item, reason in sbpay.hold_rows("22期"):
         bk.hold.append((m, tab, item, reason))
-    # 十三里屋のAirペイ（airpay13.py）。振込明細の売上手数料を振込月で入れる（利用者 2026-10-08）
+    # 十三里屋のAirペイ（airpay13.py）。★2026-12-01 から【使った月】（利用者「使った月にかえたほうがいいね」）。
+    #   振込月ごとの手数料を利用日の月の売上の割合で分ける。月末の利用が振り込まれるまでその月は保留
     import airpay13
     for tab, plrow, m, ex, _tax, vendor, src, note in airpay13.rows("22期"):
         bk.add(tab, plrow, m, ex, "Airペイ", src, f"{vendor}。{note}")
-    # ほかの4店のAirペイも振込月（kessai.AIRPAY22。利用者 2026-10-08「他も同じでいい」）
+    for h in airpay13.hold_rows("22期"):
+        bk.hold.append(h)
+    # ほかの4店のAirペイも使った月（kessai.AIRPAY22 ＋ AIRPAY22_USAGE。2026-12-01 から）
     import kessai
     for tab, plrow, m, ex, src, note in kessai.rows22():
         bk.add(tab, plrow, m, ex, "Airペイ", src, f"Airペイ（リクルート）。{note}")
+    for h in kessai.hold_rows22():
+        bk.hold.append(h)
     # 出前館（焼きたて屋・タコハイ）。支払通知書から（demaekan.rows22。利用者 2026-10-16）
     import demaekan
     for tab, plrow, m, val, src, note in demaekan.rows22():
