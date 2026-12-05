@@ -167,7 +167,9 @@ def parse(path):
     except UnicodeDecodeError:
         text = raw.decode("utf-8-sig")
     rs = list(csv.reader(io.StringIO(text)))
-    if rs and rs[0] and rs[0][0] == "振込日":
+    # ★2026-12-05 4店の 20261204 版は見出しが「振込日」で始まるが、中身は古い形式（最終行の上が「売上合計金額（円）」）。
+    #   新しい形式かどうかは見出しではなく「売上合計金額」ちょうどのラベル行があるかで見分ける
+    if any([c for c in r if c != ""][:1] == ["売上合計金額"] for r in rs):
         return _parse_invoice(rs, path)
     i = next(k for k, r in enumerate(rs) if r and r[0].startswith("売上合計"))
     body = [r for r in rs[1:i] if r]
