@@ -63,6 +63,8 @@ DATA = [
     ("2026-11", 48470, 1526, 46904, "2026-10-24〜2026-11-16", 40),
     # 2026-12-01 利用者が 09_ に入れた（振込明細-052393698055-20261201.csv）。★12/1の振込1回ぶんだけ。
     #   12月の振込明細を月末以降に取り直したら、この行を置き換える（振込月はキーなので1行だけ）
+    #   ★2026-12-07 利用者が 09_ に入れた 20261207 版（古い形式・日付が「2026-12-07」）も中身は同じ1回ぶん
+    #   （売上50,530・手数料は税込みで1,636＝1,563＋税73・振込48,894・利用11/20〜11/29）。行はそのまま
     ("2026-12", 50530, 1563, 48894, "2026-11-20〜2026-11-29", 73),
 ]
 
@@ -173,7 +175,8 @@ def parse(path):
         return _parse_invoice(rs, path)
     i = next(k for k, r in enumerate(rs) if r and r[0].startswith("売上合計"))
     body = [r for r in rs[1:i] if r]
-    day = lambda v: "-".join(f"{int(x):0{2 if i else 4}d}" for i, x in enumerate(v.split("/")))
+    # ★2026-12-07 十三里屋の 20261207 版は日付が「2026-12-07」の形。/ と - のどちらでも読む
+    day = lambda v: "-".join(f"{int(x):0{2 if i else 4}d}" for i, x in enumerate(v.replace("-", "/").split("/")))
     pays = sorted({day(r[0])[:7] for r in body})
     assert len(pays) == 1, f"{path}: 振込月が {pays}（1ファイル1か月のはず）"
     uses = sorted(day(r[1]) for r in body)
