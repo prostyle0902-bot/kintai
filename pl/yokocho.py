@@ -71,7 +71,7 @@ FOLDER2TAB = {
 }
 
 # 摘要 → 店舗側のPL行は yokocho_parse.ITEM2ROW / _row_of が持っている。
-# 「共益費/〜」と「日常清掃（等）」はまとめて 地代家賃（共益費） へ。
+# 「共益費/〜」と「日常清掃（等）」はまとめて 共益費 へ（2026-12-07 まで「地代家賃（共益費）」という行名だった）。
 from yokocho_parse import ITEM2ROW, _row_of        # noqa: E402,F401
 
 # 月 -> 店舗 -> 各値。yokocho_parse.py が請求書PDFから起こしている。
