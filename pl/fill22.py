@@ -479,7 +479,9 @@ def post_kameya(bk):
     for m, d in kameya.DATA22.items():
         folder = kameya._FOLDER22[m]
         hit = os.path.join(BASE, "uriage", folder)
-        if os.path.isdir(hit) and glob.glob(os.path.join(hit, "焼きたて屋_*税込*.xlsx")):
+        # ★税込・税抜の2つがそろった月だけ突き合わせる（片方だけ先に来ることがある。2026-12-12 11月は税込だけ先に届いた）
+        if (os.path.isdir(hit) and glob.glob(os.path.join(hit, "焼きたて屋_*税込*.xlsx"))
+                and glob.glob(os.path.join(hit, "焼きたて屋_*税抜*.xlsx"))):
             inc, tax = airregi._yakitate(hit)
             assert (inc, tax) == (d["売上税込"], d["消費税"]), (
                 f"かめや{m}: 精算書 {d['売上税込']:,}/{d['消費税']:,} ≠ 集計一覧表 {inc:,}/{tax:,}")
