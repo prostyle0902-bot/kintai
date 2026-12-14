@@ -37,6 +37,8 @@
        ・各店の口座 … 1〜20日に残った分を20日（給与の前）に、残りを月末に本体へ移す
        ・PayPay銀行 … 10日払い・月末払いのそれぞれで足りない分を、支払い当日に本体から移す
      種類は「口座間移動」。全社の合計では数えない。口座別で見るときだけ意味がある。
+  8. 振込一覧に載っていても、払う日より前にもう払ってあるもの（PAID_EARLY）は、
+     そのタブの合計から引いて、払った日の出金として置く。
 """
 import collections
 import datetime as dt
@@ -346,8 +348,29 @@ def forecast(tx, furikomi=None):
     return rows
 
 
+# 振込一覧に載っているが、払う日より前にもう払ってあるもの。
+#   (振込一覧のタブ, "10日"/"月末", 払った日, 金額, 取引先)
+#   そのタブの合計から引き、払った日の出金として置く（同じ額を二度数えないため）。
+#   その月の銀行明細が実績になれば、払った日の行は明細のほうに置き換わる。
+PAID_EARLY = [
+    # 2026-12-14 利用者「もう、払いました」。支払期限は 2027/1/29
+    ("12月", "月末", dt.date(2026, 12, 14), 512050, "アートホテル鹿島セントラル"),
+]
+
+
 def apply_furikomi(out, furikomi):
     """docstring の 5。振込一覧の合計が見込み以上なら置き換える。"""
+    furikomi = dict(furikomi)
+    early = []
+    for tab, kind, d, amt, who in PAID_EARLY:
+        tab_ym = next(m for m in ALL_MONTHS + [_shift(ALL_MONTHS[0], -1), _shift(ALL_MONTHS[0], -2)]
+                      if int(m[5:]) == int(tab[:-1]))
+        pay = _shift(tab_ym, 2 if kind == "10日" else 1)
+        if (pay, kind) in furikomi:
+            furikomi[(pay, kind)] -= amt
+        if d.strftime("%Y-%m") in FORECAST_MONTHS:
+            early.append((d, "PayPay", f"{who}（先に払った分）", "支払い（振込）", -amt,
+                          f"振込一覧「{tab}」タブの{kind}払いに載っているが {d:%m/%d} に払い済み"))
     for ym in FORECAST_MONTHS:
         y, m = map(int, ym.split("-"))
         for kind, lo, hi in (("10日", 1, 20), ("月末", 21, 31)):
@@ -365,7 +388,7 @@ def apply_furikomi(out, furikomi):
             elif fix:
                 note = f"（振込一覧「{tab}」タブは入力途中: いま{fix:,}円）"
                 out = [r if r not in sel else r[:5] + (r[5] + note,) for r in out]
-    return out
+    return out + early
 
 
 def transfers(out):
