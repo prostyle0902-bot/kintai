@@ -155,6 +155,13 @@ LABEL = [  # (キーの頭, 表示名, 種類)  キーは bank._key で正規化
     ("カシダシ", "借入（融資の入金）", "借入"),
 ]
 EXCLUDE = ("ユウシトリアツカイ", "カセユキエ", "フリコミクミモドシ")
+# 払い方が変わって、もう来ない昔の出金（口座, キー）。前年同月の実績として予定に足さない。
+#   今の払い方の行は直近3か月の定例として別に入るので、足すと二重になる。
+STOPPED = {
+    # ピカピカ … 2026年3月までPayPay銀行から振込、4月から本体の口座振替（DFカピカピカ）
+    #   利用者 2026-12-17「今はピカピカは引き落としになってるんだね」→「自動引落に移して」
+    ("PayPay", "振込カピカピカ"),
+}
 INTERNAL = ("フツウWEBフリカエ", "プロスタイルカWEB", "振込プロスタイル", "プロスタイルカ")
 
 
@@ -282,6 +289,8 @@ def forecast(tx, furikomi=None):
         groups[(t["acct"], t["key"], 1 if t["amt"] > 0 else -1)].append(t)
     out = []
     for (acct, key, sign), ts in groups.items():
+        if (acct, key) in STOPPED:
+            continue
         by = collections.defaultdict(list)
         for t in ts:
             by[t["ym"]].append(t)
